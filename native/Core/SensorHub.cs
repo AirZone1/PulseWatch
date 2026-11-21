@@ -41,6 +41,9 @@ namespace PulseWatch.Core
         private DateTime _netAdaptersAt;
         private DateTime _netTime;
         private DateTime _lastConflictCheck = DateTime.MinValue;
+        private readonly DateTime _startedUtc = DateTime.UtcNow;
+        private readonly ConcurrentDictionary<string, byte> _closingConflicts = new(StringComparer.OrdinalIgnoreCase);
+        private DateTime _lastAioReconnect = DateTime.MinValue;
         private DateTime _lastTick = DateTime.UtcNow;
         private int _tick;
         private bool _cpuEmergency, _gpuEmergency;
@@ -48,6 +51,7 @@ namespace PulseWatch.Core
         private DateTime _lastLightWrite = DateTime.MinValue;
 
         public NvidiaGpu? Gpu { get; private set; }
+        public List<NvidiaGpu> ExtraGpus { get; private set; } = new();
         public LianLiTrinity? Aio { get; private set; }
         public GpuLive? GpuLive { get; private set; }
         public bool Ready { get; private set; }
@@ -235,7 +239,8 @@ namespace PulseWatch.Core
             _lhm = new Computer
             {
                 IsCpuEnabled = true, IsGpuEnabled = !hasNvidia, IsMemoryEnabled = true, IsMotherboardEnabled = true,
-                IsControllerEnabled = controllers, IsStorageEnabled = true, IsNetworkEnabled = false, IsPsuEnabled = true
+                IsControllerEnabled = controllers, IsStorageEnabled = true, IsNetworkEnabled = false, IsPsuEnabled = true,
+                IsBatteryEnabled = true
             };
             _lhm.Open();
             BoardName = _lhm.Hardware.FirstOrDefault(h => h.HardwareType == HardwareType.Motherboard)?.Name;
@@ -276,6 +281,26 @@ namespace PulseWatch.Core
                     V($"virt/gpu/fan{i + 1}", $"GPU · מאוורר {i + 1}", $"GPU Fan {i + 1}", "Fan", "RPM");
                 V("virt/gpu/coreoffset", "GPU · Core Offset", "GPU Core Offset", "Clock", "MHz");
                 V("virt/gpu/memoffset", "GPU · Memory Offset", "GPU Memory Offset", "Clock", "MHz");
+
+                ExtraGpus = NvidiaGpu.OpenExtras();
+                foreach (var eg in ExtraGpus)
+                {
+                    int n = (int)eg.Index + 1;
+                    string pfx = $"virt/gpu{n}";
+                    string label = $"{eg.Name} #{n}";
+                    var ef = eg.Read(true);
+                    void VE(string sub, string he, string en, string type, string unit) => AddVirtual($"{pfx}/{sub}", L.T(he, en), label, "GpuNvidia", type, unit);
+                    VE("temp", $"GPU #{n} · ליבה", $"GPU #{n} Core", "Temperature", "°C");
+                    VE("hotspot", $"GPU #{n} · Hot Spot", $"GPU #{n} Hot Spot", "Temperature", "°C");
+                    VE("memtemp", $"GPU #{n} · זיכרון VRAM", $"GPU #{n} VRAM", "Temperature", "°C");
+                    VE("load", $"GPU #{n} · עומס ליבה", $"GPU #{n} Core Load", "Load", "%");
+                    VE("clock", $"GPU #{n} · תדר ליבה", $"GPU #{n} Core Clock", "Clock", "MHz");
+                    VE("memclock", $"GPU #{n} · תדר זיכרון", $"GPU #{n} Memory Clock", "Clock", "MHz");
+                    VE("power", $"GPU #{n} · הספק לוח", $"GPU #{n} Board Power", "Power", "W");
+                    VE("fanpct", $"GPU #{n} · מאווררים (%)", $"GPU #{n} Fans (%)", "Control", "%");
+                    for (int i = 0; i < Math.Max(1, ef.FanRpm.Length); i++)
+                        VE($"fan{i + 1}", $"GPU #{n} · מאוורר {i + 1}", $"GPU #{n} Fan {i + 1}", "Fan", "RPM");
+                }
             }
 
             Aio = LianLiTrinity.TryOpen();
@@ -294,6 +319,7 @@ namespace PulseWatch.Core
             DetectHardwareLimits();
             Conflicts.Refresh(_cfg);
             UpdateBlocked(initial: true);
+            MaybeAutoCloseConflicts();
 
             StatusText = BuildStatus();
             Log.Info("Hub ready: " + StatusText);
@@ -336,6 +362,8 @@ namespace PulseWatch.Core
                     int hdd;
                     lock (_cfg) hdd = Math.Clamp(_cfg.HddPollSeconds, 30, 3600);
                     return TimeSpan.FromSeconds(WantAllSensors ? Math.Min(hdd, 30) : hdd);
+                case HardwareType.Battery:
+                    return TimeSpan.FromSeconds(ui ? 5 : 30);
                 default:
                     return TimeSpan.FromSeconds(ui ? 2 : 10);
             }
@@ -345,14 +373,16 @@ namespace PulseWatch.Core
         /// LHM's controller scan takes ~9 s on this PC even with nothing attached, so it only runs when a USB device
         /// of a maker LHM 0.9.6 has a controller driver for is present (HID list ~80 ms): NZXT (Kraken V2/V3, Grid V3),
         /// Aquacomputer (Octo, Quadro, D5 Next, Aquastream, Farbwerk, High Flow Next, MPS), AeroCool P7-H1, Arctic,
-        /// MSI (MAG/MEG Core Liquid AIOs) and the Razer PWM fan hub.
+        /// MSI (MAG/MEG Core Liquid AIOs), Corsair (Commander Pro, Hydro AIOs) and the Razer PWM fan hub.
         /// </summary>
         private static bool FanControllerPresent()
         {
             try
             {
                 var hit = HidSharp.DeviceList.Local.GetHidDevices().FirstOrDefault(d =>
-                    d.VendorID is 0x1E71 or 0x0C70 or 0x2E97 or 0x3904 or 0x0DB0 || (d.VendorID == 0x1532 && d.ProductID == 0x0F3C));
+                    d.VendorID is 0x1E71 or 0x0C70 or 0x2E97 or 0x3904 or 0x0DB0
+                    || (d.VendorID == 0x1532 && d.ProductID == 0x0F3C)
+                    || (d.VendorID == 0x1B1C && d.ProductID is 0x0C10 or 0x0C12 or 0x0C18 or 0x0C19 or 0x0C1C or 0x0C1D or 0x0C20 or 0x0C21 or 0x0C22));
                 if (hit != null) Log.Info($"Fan controller found: VID {hit.VendorID:X4} PID {hit.ProductID:X4}");
                 return hit != null;
             }
@@ -413,7 +443,7 @@ namespace PulseWatch.Core
 
         private void UpdateTiered(IHardware hw, DateTime now, bool ui)
         {
-            if (Skip(hw)) return;
+            if (_stop || Skip(hw)) return;
             // stores the last update time, so a changed tier (window opened) takes effect immediately
             if (!_nextUpdate.TryGetValue(hw, out var last) || now - last >= IntervalFor(hw, ui))
             {
@@ -580,6 +610,11 @@ namespace PulseWatch.Core
                            ?? Find(s => Psu(s) && s.Type == "Power"));
             Set("@psu.temp", Find(s => Psu(s) && s.Type == "Temperature"));
             Set("@psu.fan", Find(s => Psu(s) && s.Type == "Fan"));
+            bool Bat(SensorInfo s) => s.HardwareKind == "Battery";
+            Set("@bat.level", Find(s => Bat(s) && s.Type == "Level" && s.Name.Contains("Charge", StringComparison.OrdinalIgnoreCase))
+                           ?? Find(s => Bat(s) && s.Type == "Level"));
+            Set("@bat.power", Find(s => Bat(s) && s.Type == "Power"));
+            Set("@bat.volt", Find(s => Bat(s) && s.Type == "Voltage"));
             Set("@net.down", Find(s => s.Id == "virt/net/down"));
             Set("@net.up", Find(s => s.Id == "virt/net/up"));
 
@@ -627,6 +662,11 @@ namespace PulseWatch.Core
                 }
             }
             if (Gpu != null) list.Add(new GpuFanChannel(Gpu, Sensor("virt/gpu/fan1")?.Id));
+            foreach (var eg in ExtraGpus)
+            {
+                int n = (int)eg.Index + 1;
+                list.Add(new GpuFanChannel(eg, Sensor($"virt/gpu{n}/fan1")?.Id, $"gpu{n}:fans", $"virt/gpu{n}/fanpct"));
+            }
             if (Aio != null)
             {
                 list.Add(new TrinityPumpChannel(Aio));
@@ -687,12 +727,13 @@ namespace PulseWatch.Core
 
         private void Sample()
         {
-            if (_lhm == null) return;
+            if (_lhm == null || _stop) return;
             _tick++;
             var now0 = DateTime.UtcNow;
             bool ui = UiActive;
             _prof.Restart();
             foreach (var hw in _lhm.Hardware) UpdateTiered(hw, now0, ui);
+            if (_stop) return;
             if (_tick % 15 == 0) RegisterLhmSensors(); // LHM activates some sensors (e.g. fan tachs) only once they read a value
             Prof("lhm:total");
 
@@ -707,12 +748,13 @@ namespace PulseWatch.Core
                 info.Set(v);
             }
 
+            bool fullGpu = _tick % (ui ? 2 : 5) == 1;
             if (Gpu != null)
             {
                 try
                 {
                     // voltage + fan RPM are display-only: every 2 s on screen, every 5 s in the tray
-                    var g = Gpu.Read(full: _tick % (ui ? 2 : 5) == 1);
+                    var g = Gpu.Read(full: fullGpu);
                     GpuLive = g;
                     Sensor("virt/gpu/temp")?.Set((float)g.TempCore);
                     Sensor("virt/gpu/hotspot")?.Set((float)g.Hotspot);
@@ -731,6 +773,26 @@ namespace PulseWatch.Core
                     Sensor("virt/gpu/memoffset")?.Set(g.MemOffset);
                 }
                 catch (Exception ex) { Log.Warn("GPU read: " + ex.Message); }
+
+                foreach (var eg in ExtraGpus)
+                {
+                    try
+                    {
+                        int n = (int)eg.Index + 1;
+                        string pfx = $"virt/gpu{n}";
+                        var g2 = eg.Read(full: fullGpu);
+                        Sensor($"{pfx}/temp")?.Set((float)g2.TempCore);
+                        Sensor($"{pfx}/hotspot")?.Set((float)g2.Hotspot);
+                        Sensor($"{pfx}/memtemp")?.Set((float)g2.MemJunction);
+                        Sensor($"{pfx}/load")?.Set(g2.LoadGpu);
+                        Sensor($"{pfx}/clock")?.Set(g2.ClockCore);
+                        Sensor($"{pfx}/memclock")?.Set(g2.ClockMem);
+                        Sensor($"{pfx}/power")?.Set((float)g2.PowerW);
+                        Sensor($"{pfx}/fanpct")?.Set(g2.FanPct);
+                        for (int i = 0; i < g2.FanRpm.Length; i++) Sensor($"{pfx}/fan{i + 1}")?.Set(g2.FanRpm[i]);
+                    }
+                    catch (Exception ex) { Log.Warn("Extra GPU read: " + ex.Message); }
+                }
             }
             Prof("gpu");
 
@@ -745,6 +807,16 @@ namespace PulseWatch.Core
             if (Aio != null)
             {
                 bool ok = Aio.Poll();
+                if (!ok && (DateTime.UtcNow - Aio.LastStatus).TotalSeconds > 15 && (DateTime.UtcNow - _lastAioReconnect).TotalSeconds > 15)
+                {
+                    _lastAioReconnect = DateTime.UtcNow;
+                    if (Aio.Reconnect())
+                    {
+                        ok = true;
+                        _lightSignature = "";
+                        foreach (var ch in Channels.Where(c => c.ConflictGroup == "lconnect")) ch.LastWrite = DateTime.MinValue;
+                    }
+                }
                 bool fresh = ok || (DateTime.UtcNow - Aio.LastStatus).TotalSeconds < 5;
                 Sensor("virt/aio/fan")?.Set(fresh && Aio.FanRpm.HasValue ? Aio.FanRpm.Value : float.NaN);
                 Sensor("virt/aio/pump")?.Set(fresh && Aio.PumpRpm.HasValue ? Aio.PumpRpm.Value : float.NaN);
@@ -770,6 +842,7 @@ namespace PulseWatch.Core
                 _lastConflictCheck = DateTime.UtcNow;
                 Conflicts.Refresh(_cfg);
                 UpdateBlocked(initial: false);
+                MaybeAutoCloseConflicts();
                 KeepVoltageCap();
             }
             Prof("conflicts");
@@ -1147,13 +1220,75 @@ namespace PulseWatch.Core
         /// <summary>Live V/F curve (empty when the card/driver does not expose it).</summary>
         public Task<List<NvApiPrivate.CurvePoint>> ReadCurve() => Run(() => Gpu?.Private?.ReadCurve() ?? new List<NvApiPrivate.CurvePoint>());
 
+        /// <summary>
+        /// Vendor apps often start 15–90 s after PulseWatch at Windows logon. When CloseConflictsOnLaunch is on,
+        /// catch them in the background during the first 3 minutes unless the user explicitly handed control back.
+        /// </summary>
+        private void MaybeAutoCloseConflicts()
+        {
+            bool autoClose;
+            lock (_cfg) autoClose = _cfg.CloseConflictsOnLaunch;
+            if (!autoClose || (DateTime.UtcNow - _startedUtc).TotalMinutes > 3) return;
+            foreach (var app in Conflicts.Apps)
+            {
+                if (!app.Running || Conflicts.WasManuallyRestored(app.Key)) continue;
+                if (!_closingConflicts.TryAdd(app.Key, 1)) continue;
+                var target = app;
+                _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        string msg = Conflicts.Close(target, includeOptionalServices: false);
+                        Notice?.Invoke(msg);
+                        Poke();
+                    }
+                    finally { _closingConflicts.TryRemove(target.Key, out _); }
+                });
+            }
+        }
+
+        /// <summary>Re-asserts hardware control after Windows wakes from Sleep or Hibernate.</summary>
+        public Task OnSystemResume() => Run(() =>
+        {
+            if (Aio != null && !Aio.Poll()) Aio.Reconnect();
+            foreach (var ch in Channels)
+            {
+                ch.LastWrite = DateTime.MinValue;
+                ch.InAuto = true;
+                ch.AppliedPct = null;
+                _fanState[ch.Id] = new FanState();
+            }
+            _lightSignature = "";
+            Conflicts.Refresh(_cfg);
+            UpdateBlocked(initial: false);
+            TickFans(1);
+            TickLighting();
+            KeepVoltageCap();
+            Log.Info("Hub resumed after sleep: channels and lighting refreshed");
+        });
+
+        /// <summary>Fills missing channel assignments after importing a config file.</summary>
+        public void EnsureImportedChannels()
+        {
+            lock (_cfg)
+            {
+                foreach (var ch in Channels)
+                    Defaults.EnsureChannel(_cfg, ch.Id, ch.Kind);
+                _cfg.SafetyCpuC = Math.Min(_cfg.SafetyCpuC, HwCpuLimitC);
+                _cfg.SafetyGpuC = Math.Min(_cfg.SafetyGpuC, HwGpuLimitC);
+                foreach (var s in AllSensors)
+                    s.Label = _cfg.SensorLabels.TryGetValue(s.Id, out var lbl) ? lbl : null;
+            }
+            ReapplyNow();
+        }
+
         // ───────────────────────────────────── shutdown ─────────────────────────────────────
 
         public void Dispose()
         {
             _stop = true;
             _wake.Set();
-            if (_thread.IsAlive && !_thread.Join(4000)) Log.Warn("Hub thread did not stop in time");
+            if (_thread.IsAlive && !_thread.Join(6000)) Log.Warn("Hub thread did not stop in time");
         }
 
         private void Shutdown()
@@ -1175,6 +1310,7 @@ namespace PulseWatch.Core
                 }
                 catch (Exception ex) { Log.Warn($"Restore {ch.Id}: {ex.Message}"); }
             }
+            foreach (var eg in ExtraGpus) { try { eg.Dispose(); } catch { } }
             try { Gpu?.Dispose(); } catch { }
             try { Aio?.Dispose(); } catch { }
             try { _lhm?.Close(); } catch { }

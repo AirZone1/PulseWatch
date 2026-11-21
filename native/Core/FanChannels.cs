@@ -93,12 +93,13 @@ namespace PulseWatch.Core
     {
         private readonly NvidiaGpu _gpu;
 
-        public GpuFanChannel(NvidiaGpu gpu, string? rpmSensorId)
+        public GpuFanChannel(NvidiaGpu gpu, string? rpmSensorId, string id = "gpu:fans", string pctSensorId = "virt/gpu/fanpct")
         {
             _gpu = gpu;
-            Id = "gpu:fans";
+            Id = id;
             string model = gpu.Name.Replace("NVIDIA GeForce ", "");
-            DefaultName = L.T($"מאווררי {model} ({gpu.Limits.FanCount})", $"{model} fans ({gpu.Limits.FanCount})");
+            string suffix = gpu.Index > 0 ? $" #{gpu.Index + 1}" : "";
+            DefaultName = L.T($"מאווררי {model}{suffix} ({gpu.Limits.FanCount})", $"{model}{suffix} fans ({gpu.Limits.FanCount})");
             Group = L.T("כרטיס מסך · NVIDIA", "Graphics card · NVIDIA");
             Kind = ChannelKind.Gpu;
             ConflictGroup = "afterburner";
@@ -106,7 +107,7 @@ namespace PulseWatch.Core
             ZeroMeansAuto = true;
             AutoLabel = L.T("אוטומטי (דרייבר · Zero RPM)", "Auto (driver · Zero RPM)");
             RpmSensorId = rpmSensorId;
-            PctSensorId = "virt/gpu/fanpct";
+            PctSensorId = pctSensorId;
             Refresh = TimeSpan.FromSeconds(10);
         }
 

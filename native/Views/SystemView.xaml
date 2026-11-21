@@ -23,6 +23,18 @@
                         <StackPanel x:Name="Drives"/>
                     </StackPanel>
                 </Border>
+                <Border x:Name="BatteriesCard" Style="{StaticResource CardBorder}" Margin="0,16,0,0" Visibility="Collapsed">
+                    <StackPanel>
+                        <TextBlock Text="{v:T He=סוללות וציוד אלחוטי, En=Batteries and wireless devices}" Style="{StaticResource H2}" Margin="0,0,0,8"/>
+                        <StackPanel x:Name="BatteriesHost"/>
+                    </StackPanel>
+                </Border>
+                <Border x:Name="MonitorsCard" Style="{StaticResource CardBorder}" Margin="0,16,0,0" Visibility="Collapsed">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,6"><TextBlock Text="{v:T He=בהירות מסכים, En=Display brightness}" Style="{StaticResource H2}"/><v:HelpTip Help="{v:T He='שולט בבהירות הפיזית של המסך דרך DDC/CI (למסכים שולחניים שתומכים בכך) או בפאנל המובנה בנייד. נשמר ומוחל מחדש בהפעלה וביציאה משינה.', En='Controls the physical brightness of the monitor over DDC/CI (on desktop monitors that support it) or the built-in laptop panel. Saved and re-applied on start and after sleep.'}"/></StackPanel>
+                        <StackPanel x:Name="MonitorsHost"/>
+                    </StackPanel>
+                </Border>
             </StackPanel>
 
             <StackPanel Grid.Column="2">
@@ -87,9 +99,31 @@
                         <Slider x:Name="ExitFan" Minimum="30" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="Setting_Changed"/>
 
                         <WrapPanel Margin="0,18,0,0">
-                            <Button Content="{v:T He=פתח תיקיית הגדרות, En=Open settings folder}" Click="OpenData_Click" Margin="0,0,8,0"/>
-                            <Button Content="{v:T He=פתח לוג, En=Open log}" Click="OpenLog_Click" Margin="0,0,8,0"/>
-                            <Button Content="{v:T He=יציאה מ-PulseWatch, En=Exit PulseWatch}" Style="{StaticResource Danger}" Click="Exit_Click"/>
+                            <Button Content="{v:T He=פתח תיקיית הגדרות, En=Open settings folder}" Click="OpenData_Click" Margin="0,0,8,8"/>
+                            <Button Content="{v:T He=ייצוא הגדרות…, En=Export settings…}" Click="ExportCfg_Click" Margin="0,0,8,8"/>
+                            <Button Content="{v:T He=ייבוא הגדרות…, En=Import settings…}" Click="ImportCfg_Click" Margin="0,0,8,8"/>
+                            <Button Content="{v:T He=פתח לוג, En=Open log}" Click="OpenLog_Click" Margin="0,0,8,8"/>
+                            <Button Content="{v:T He=יציאה מ-PulseWatch, En=Exit PulseWatch}" Style="{StaticResource Danger}" Click="Exit_Click" Margin="0,0,0,8"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource CardBorder}" Margin="0,16,0,0">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,6"><TextBlock Text="{v:T He=דשבורד ושלט רחוק למובייל, En=Mobile dashboard and remote}" Style="{StaticResource H2}"/><v:HelpTip Help="{v:T He='מפעיל דף אינטרנט מקומי ברשת הביתית לצפייה בחיישנים ובגרפים מהטלפון, מטאבלט או ממסך משני ליד המארז, והחלפת פרופילים מרחוק. כבוי כברירת מחדל (0% CPU).', En='Starts a local web page on your home network to view sensors and graphs from a phone, tablet or mini case screen, and switch profiles remotely. Off by default (0% CPU).'}"/></StackPanel>
+                        <CheckBox x:Name="RemoteEnable" Style="{StaticResource Switch}" Margin="0,6" Content="{v:T He=הפעל דשבורד ברשת המקומית (LAN), En=Enable dashboard on the local network (LAN)}" Checked="Remote_Changed" Unchecked="Remote_Changed"/>
+                        <CheckBox x:Name="RemoteControl" Style="{StaticResource Switch}" Margin="0,6" Content="{v:T He=אפשר החלפת פרופילים ושליטה ב-OSD מרחוק, En=Allow switching profiles and OSD remotely}" Checked="Remote_Changed" Unchecked="Remote_Changed"/>
+                        <DockPanel Margin="0,10,0,0">
+                            <TextBlock Text="{v:T He=פורט · קוד גישה (אופציונלי), En=Port · Access PIN (optional)}" VerticalAlignment="Center"/>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <TextBox x:Name="RemotePort" Width="68" FlowDirection="LeftToRight" TextAlignment="Center" Margin="0,0,8,0" LostFocus="Remote_Changed"/>
+                                <TextBox x:Name="RemotePin" Width="100" FlowDirection="LeftToRight" TextAlignment="Center" ToolTip="{v:T He=השאר ריק לגישה חופשית ברשת הביתית, En=Leave empty for open access on the home network}" LostFocus="Remote_Changed"/>
+                            </StackPanel>
+                        </DockPanel>
+                        <TextBlock x:Name="RemoteStatus" Style="{StaticResource Hint}" Margin="0,10,0,0"/>
+                        <WrapPanel x:Name="RemoteLinks" Margin="0,8,0,0" Visibility="Collapsed">
+                            <Button Content="{v:T He=העתק קישור לטלפון, En=Copy phone link}" Click="CopyRemote_Click" Margin="0,0,8,0"/>
+                            <Button Content="{v:T He=פתח בדפדפן, En=Open in browser}" Click="OpenRemote_Click"/>
                         </WrapPanel>
                     </StackPanel>
                 </Border>

@@ -176,29 +176,33 @@ namespace PulseWatch.Core
         {
             string[] profiles = { Defaults.Silent, Defaults.Balanced, Defaults.Performance, Defaults.Max };
             if (id is >= 1 and <= 4) _win.SetProfile(profiles[id - 1]);
-            else if (id is >= 11 and <= 15)
+            else if (id is >= 11 and <= 15) ApplyGpuSlot(id - 10);
+            else if (id == 20) ToggleOsd();
+        }
+
+        public void ApplyGpuSlot(int slot)
+        {
+            if (slot is < 1 or > 5) return;
+            GpuTune? t;
+            lock (App.Config) t = App.Config.Gpu.Slots[slot - 1]?.Clone();
+            if (t == null) { _win.Notify(L.T("פרופיל OC ריק", "Empty OC profile"), L.T($"בחריץ {slot} לא נשמר פרופיל.", $"Nothing is saved in slot {slot}."), warn: false); return; }
+            _ = Task.Run(async () =>
             {
-                int slot = id - 10;
-                GpuTune? t;
-                lock (App.Config) t = App.Config.Gpu.Slots[slot - 1]?.Clone();
-                if (t == null) { _win.Notify(L.T("פרופיל OC ריק", "Empty OC profile"), L.T($"בחריץ {slot} לא נשמר פרופיל.", $"Nothing is saved in slot {slot}."), warn: false); return; }
-                _ = Task.Run(async () =>
+                var errs = await App.Hub.ApplyGpuTune(t);
+                if (errs.Count == 0) lock (App.Config) App.Config.Gpu.Applied = t.Clone();
+                _ = _win.Dispatcher.BeginInvoke(() =>
                 {
-                    var errs = await App.Hub.ApplyGpuTune(t);
-                    if (errs.Count == 0) lock (App.Config) App.Config.Gpu.Applied = t.Clone();
-                    _win.Dispatcher.BeginInvoke(() =>
-                    {
-                        App.SaveSoon();
-                        _win.Notify(L.T("כרטיס מסך", "Graphics card"), errs.Count == 0 ? L.T($"פרופיל OC {slot} הוחל", $"OC profile {slot} applied") : string.Join("\n", errs), warn: errs.Count > 0);
-                    });
+                    App.SaveSoon();
+                    _win.Notify(L.T("כרטיס מסך", "Graphics card"), errs.Count == 0 ? L.T($"פרופיל OC {slot} הוחל", $"OC profile {slot} applied") : string.Join("\n", errs), warn: errs.Count > 0);
                 });
-            }
-            else if (id == 20)
-            {
-                lock (App.Config) App.Config.Osd.Enabled = !App.Config.Osd.Enabled;
-                App.SaveSoon();
-                ApplySettings();
-            }
+            });
+        }
+
+        public void ToggleOsd()
+        {
+            lock (App.Config) App.Config.Osd.Enabled = !App.Config.Osd.Enabled;
+            App.SaveSoon();
+            ApplySettings();
         }
     }
 

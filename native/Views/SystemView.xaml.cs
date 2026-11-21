@@ -14,6 +14,8 @@ namespace PulseWatch.Views
     {
         private bool _loading;
         private bool _specsLoaded;
+        private bool _monitorsLoaded;
+        private bool _batteriesBusy;
         private string _conflictSig = "";
         private int _tick;
 
@@ -36,18 +38,23 @@ namespace PulseWatch.Views
                 SafeCpu.Value = App.Config.SafetyCpuC;
                 SafeGpu.Value = App.Config.SafetyGpuC;
                 ExitFan.Value = App.Config.LianLiExitFanPct;
+                RemoteEnable.IsChecked = App.Config.WebRemote.Enabled;
+                RemoteControl.IsChecked = App.Config.WebRemote.AllowControl;
+                RemotePort.Text = App.Config.WebRemote.Port.ToString();
+                RemotePin.Text = App.Config.WebRemote.Pin;
             }
             LangHe.IsChecked = !L.En;
             LangEn.IsChecked = L.En;
             UpdateLabels();
+            UpdateRemoteStatus();
             _loading = false;
 
             About.Text = L.T(
-                "PulseWatch 2.0 · מרכז שליטה מאוחד לקירור, כרטיס מסך ותאורה.\n" +
-                "מבוסס על: LibreHardwareMonitor + דרייבר PawnIO (חיישני לוח אם ו-CPU), NVIDIA NVML ו-NvAPI (כוונון, עקומת מתח והגדרות דרייבר), " +
+                "PulseWatch 2.1 · מרכז שליטה מאוחד לקירור, כרטיס מסך ותאורה.\n" +
+                "מבוסס על: LibreHardwareMonitor + דרייבר PawnIO (חיישני לוח אם, CPU וסוללות), NVIDIA NVML ו-NvAPI (כוונון, עקומת מתח והגדרות דרייבר), " +
                 "HidSharp ופרוטוקול ה-Galahad II מפרויקט הקוד הפתוח lian-li-linux.\n" + $"הגדרות: {AppPaths.DataDir}",
-                "PulseWatch 2.0 · one control center for cooling, graphics card and lighting.\n" +
-                "Built on LibreHardwareMonitor + the PawnIO driver (motherboard and CPU sensors), NVIDIA NVML and NvAPI (tuning, V/F curve, driver settings), " +
+                "PulseWatch 2.1 · one control center for cooling, graphics card and lighting.\n" +
+                "Built on LibreHardwareMonitor + the PawnIO driver (motherboard, CPU and battery sensors), NVIDIA NVML and NvAPI (tuning, V/F curve, driver settings), " +
                 "HidSharp and the Galahad II protocol from the open-source lian-li-linux project.\n" + $"Settings: {AppPaths.DataDir}");
 
             bool startup = await Task.Run(StartupTask.IsEnabled);
@@ -62,12 +69,15 @@ namespace PulseWatch.Views
             BuildConflicts();
             if (!_specsLoaded) { _specsLoaded = true; await LoadSpecs(); }
             BuildDrives();
+            await BuildBatteriesAsync();
+            if (!_monitorsLoaded) { _monitorsLoaded = true; await LoadMonitorsAsync(); }
         }
 
         public void Refresh()
         {
             if (++_tick % 3 == 0) BuildConflicts();
             if (_tick % 10 == 0) BuildDrives();
+            if (_tick % 15 == 0) _ = BuildBatteriesAsync();
         }
 
         private void Lang_Checked(object sender, RoutedEventArgs e)
@@ -291,5 +301,216 @@ namespace PulseWatch.Views
         private void OpenData_Click(object sender, RoutedEventArgs e) => Process.Start(new ProcessStartInfo("explorer.exe", $"\"{AppPaths.DataDir}\"") { UseShellExecute = true });
         private void OpenLog_Click(object sender, RoutedEventArgs e) { try { Process.Start(new ProcessStartInfo(AppPaths.LogFile) { UseShellExecute = true }); } catch { } }
         private void Exit_Click(object sender, RoutedEventArgs e) => MainWindow.Instance?.ExitApp();
+
+        // ───────────── export / import settings ─────────────
+
+        private void ExportCfg_Click(object sender, RoutedEventArgs e)
+        {
+            var dlg = new Microsoft.Win32.SaveFileDialog
+            {
+                FileName = $"pulsewatch-config-{DateTime.Now:yyyyMMdd}.json",
+                Filter = "JSON|*.json"
+            };
+            if (dlg.ShowDialog() != true) return;
+            try
+            {
+                lock (App.Config) ConfigStore.Save(App.Config);
+                System.IO.File.Copy(AppPaths.ConfigFile, dlg.FileName, overwrite: true);
+                MainWindow.Instance?.ShowToast(L.T("ההגדרות נשמרו: ", "Settings exported: ") + dlg.FileName);
+            }
+            catch (Exception ex)
+            {
+                MainWindow.Instance?.ShowToast(L.T("ייצוא נכשל: ", "Export failed: ") + ex.Message, MainWindow.ToastKind.Error);
+            }
+        }
+
+        private void ImportCfg_Click(object sender, RoutedEventArgs e)
+        {
+            var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "JSON|*.json" };
+            if (dlg.ShowDialog() != true) return;
+            try
+            {
+                var imported = ConfigStore.LoadFile(dlg.FileName);
+                ConfigStore.ApplyImported(App.Config, imported);
+                App.Hub.EnsureImportedChannels();
+                lock (App.Config) ConfigStore.Save(App.Config);
+                App.SyncRemote();
+                MainWindow.Instance?.SyncProfileBar();
+                MainWindow.Instance?.Automation?.ApplySettings();
+                OnShown();
+                MainWindow.Instance?.ShowToast(L.T("ההגדרות יובאו והוחלו בהצלחה", "Settings imported and applied"));
+            }
+            catch (Exception ex)
+            {
+                MainWindow.Instance?.ShowToast(L.T("קובץ ההגדרות אינו תקין: ", "Invalid settings file: ") + ex.Message, MainWindow.ToastKind.Error);
+            }
+        }
+
+        // ───────────── batteries, UPS & wireless peripherals ─────────────
+
+        private async Task BuildBatteriesAsync()
+        {
+            if (_batteriesBusy) return;
+            _batteriesBusy = true;
+            try
+            {
+                var peripherals = await Task.Run(Peripherals.ReadAll);
+                var batSensors = App.Hub.AllSensors.Where(s => s.HardwareKind == "Battery").ToList();
+                BatteriesHost.Children.Clear();
+
+                foreach (var hw in batSensors.GroupBy(s => s.Hardware))
+                {
+                    var level = hw.FirstOrDefault(s => s.Type == "Level" && s.Name.Contains("Charge", StringComparison.OrdinalIgnoreCase))
+                             ?? hw.FirstOrDefault(s => s.Type == "Level");
+                    var deg = hw.FirstOrDefault(s => s.Type == "Level" && s.Name.Contains("Degradation", StringComparison.OrdinalIgnoreCase));
+                    var power = hw.FirstOrDefault(s => s.Type == "Power");
+                    var volt = hw.FirstOrDefault(s => s.Type == "Voltage");
+
+                    var meta = new List<string>();
+                    if (power?.HasValue == true) meta.Add($"{power.Value:0.0} W");
+                    if (volt?.HasValue == true) meta.Add($"{volt.Value:0.00} V");
+                    if (deg?.HasValue == true) meta.Add(L.T($"בלאי {deg.Value:0}%", $"Wear {deg.Value:0}%"));
+
+                    double pct = level?.HasValue == true ? level.Value : double.NaN;
+                    BatteriesHost.Children.Add(BatteryRow(hw.Key.Trim(), string.Join("  ·  ", meta), pct, true));
+                }
+
+                foreach (var p in peripherals)
+                {
+                    string sub = p.Connected ? L.T("מחובר", "Connected") : L.T("לא מחובר · קריאה אחרונה", "Offline · last reading");
+                    BatteriesHost.Children.Add(BatteryRow(p.Name, sub, p.Percent, p.Connected));
+                }
+
+                BatteriesCard.Visibility = BatteriesHost.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
+            finally { _batteriesBusy = false; }
+        }
+
+        private FrameworkElement BatteryRow(string title, string subtitle, double pct, bool active)
+        {
+            var card = new Border { Style = (Style)FindResource("SubCard"), Margin = new Thickness(0, 8, 0, 0), Opacity = active ? 1.0 : 0.65 };
+            var dp = new DockPanel();
+            var val = new TextBlock
+            {
+                Text = double.IsNaN(pct) ? "—" : $"{pct:0}%",
+                Style = (Style)FindResource("Num"),
+                Foreground = double.IsNaN(pct) ? Ui.Res("Muted") : Ui.Res(pct <= 15 ? "Hot" : pct <= 30 ? "Warn" : "Good"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(val, Dock.Right);
+            dp.Children.Add(val);
+            var left = new StackPanel();
+            left.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, FlowDirection = FlowDirection.LeftToRight, HorizontalAlignment = HorizontalAlignment.Left });
+            if (!string.IsNullOrEmpty(subtitle))
+                left.Children.Add(new TextBlock { Text = subtitle, Style = (Style)FindResource("Caption"), Margin = new Thickness(0, 3, 0, 0) });
+            dp.Children.Add(left);
+            card.Child = dp;
+            return card;
+        }
+
+        // ───────────── monitor brightness (DDC/CI + built-in panel) ─────────────
+
+        private async Task LoadMonitorsAsync()
+        {
+            var monitors = await Task.Run(DisplayBrightness.List);
+            MonitorsHost.Children.Clear();
+            if (monitors.Count == 0)
+            {
+                MonitorsCard.Visibility = Visibility.Collapsed;
+                return;
+            }
+            MonitorsCard.Visibility = Visibility.Visible;
+            foreach (var m in monitors)
+            {
+                var sp = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+                var head = new DockPanel();
+                var val = new TextBlock { Text = $"{m.Current}%", Style = (Style)FindResource("Num"), FontSize = 14 };
+                DockPanel.SetDock(val, Dock.Right);
+                head.Children.Add(val);
+                head.Children.Add(new TextBlock { Text = m.Name, FontSize = 12.5, FlowDirection = FlowDirection.LeftToRight, HorizontalAlignment = HorizontalAlignment.Left, TextTrimming = TextTrimming.CharacterEllipsis });
+                sp.Children.Add(head);
+
+                var slider = new Slider { Minimum = m.Min, Maximum = m.Max, Value = m.Current, TickFrequency = 1, IsSnapToTickEnabled = true, Margin = new Thickness(0, 4, 0, 0) };
+                var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+                string mKey = m.Key;
+                timer.Tick += (_, _) =>
+                {
+                    timer.Stop();
+                    int v = (int)slider.Value;
+                    Task.Run(() => DisplayBrightness.Set(mKey, v));
+                    lock (App.Config) App.Config.Brightness[mKey] = v;
+                    App.SaveSoon();
+                };
+                slider.ValueChanged += (_, _) => { val.Text = $"{slider.Value:0}%"; timer.Stop(); timer.Start(); };
+                sp.Children.Add(slider);
+                MonitorsHost.Children.Add(sp);
+            }
+        }
+
+        // ───────────── mobile LAN dashboard & remote ─────────────
+
+        private void Remote_Changed(object sender, EventArgs e)
+        {
+            if (_loading || !IsLoaded) return;
+            lock (App.Config)
+            {
+                App.Config.WebRemote.Enabled = RemoteEnable.IsChecked == true;
+                App.Config.WebRemote.AllowControl = RemoteControl.IsChecked == true;
+                if (int.TryParse(RemotePort.Text.Trim(), out int port) && port is >= 1024 and <= 65535)
+                    App.Config.WebRemote.Port = port;
+                else
+                    RemotePort.Text = App.Config.WebRemote.Port.ToString();
+                App.Config.WebRemote.Pin = RemotePin.Text.Trim();
+            }
+            App.SaveSoon();
+            App.SyncRemote();
+            UpdateRemoteStatus();
+        }
+
+        private string PrimaryRemoteUrl()
+        {
+            int port;
+            lock (App.Config) port = App.Config.WebRemote.Port;
+            return WebRemote.LocalUrls(port).First();
+        }
+
+        private void UpdateRemoteStatus()
+        {
+            bool enabled;
+            int port;
+            lock (App.Config) { enabled = App.Config.WebRemote.Enabled; port = App.Config.WebRemote.Port; }
+            if (!enabled)
+            {
+                RemoteStatus.Text = L.T("כבוי. כשמופעל, אפשר לפתוח מהטלפון דרך ה-Wi-Fi הביתי.", "Disabled. When enabled, open from your phone over home Wi-Fi.");
+                RemoteLinks.Visibility = Visibility.Collapsed;
+                return;
+            }
+            if (App.Remote.LastError != null)
+            {
+                RemoteStatus.Text = L.T("שגיאה בפתיחת הפורט: ", "Could not open port: ") + App.Remote.LastError;
+                RemoteLinks.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var urls = WebRemote.LocalUrls(port);
+            RemoteStatus.Text = L.T("פעיל בכתובת: ", "Active at: ") + string.Join("  ·  ", urls)
+                              + L.T("\nאם הטלפון לא מתחבר, אשר את PulseWatch בחומת האש של Windows (רשת פרטית).", "\nIf your phone cannot connect, allow PulseWatch in Windows Firewall (Private network).");
+            RemoteLinks.Visibility = Visibility.Visible;
+        }
+
+        private void CopyRemote_Click(object sender, RoutedEventArgs e)
+        {
+            string url = PrimaryRemoteUrl();
+            try
+            {
+                Clipboard.SetText(url);
+                MainWindow.Instance?.ShowToast(L.T("הועתק ללוח: ", "Copied: ") + url);
+            }
+            catch { }
+        }
+
+        private void OpenRemote_Click(object sender, RoutedEventArgs e)
+        {
+            try { Process.Start(new ProcessStartInfo(PrimaryRemoteUrl()) { UseShellExecute = true }); } catch { }
+        }
     }
 }

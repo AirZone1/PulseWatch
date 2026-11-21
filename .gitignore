@@ -4,6 +4,9 @@
 !/.github/
 !/native/
 !/installer/
+!/docs/
+!/tests/
+!/LICENSE
 !/README.md
 !/THIRD-PARTY-NOTICES.md
 !/update_native.bat
@@ -11,6 +14,8 @@
 # build output
 native/bin/
 native/obj/
+tests/*/bin/
+tests/*/obj/
 publish/
 dist/
 *.user

@@ -53,6 +53,9 @@ namespace PulseWatch.Core
     {
         /// <summary>Names of all running processes from the last <see cref="Refresh"/> (every 5 s); used by per-game profiles.</summary>
         public static volatile HashSet<string> ProcessNames = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly HashSet<string> ManuallyRestored = new(StringComparer.OrdinalIgnoreCase);
+
+        public static bool WasManuallyRestored(string key) { lock (ManuallyRestored) return ManuallyRestored.Contains(key); }
 
         public static readonly ConflictApp[] Apps =
         {
@@ -146,6 +149,7 @@ namespace PulseWatch.Core
         /// <summary>Stops the app's services and processes so PulseWatch owns the hardware.</summary>
         public static string Close(ConflictApp app, bool includeOptionalServices)
         {
+            lock (ManuallyRestored) ManuallyRestored.Remove(app.Key);
             var services = includeOptionalServices ? app.Services.Concat(app.OptionalServices) : app.Services;
             foreach (var svc in services) RunSc("stop", svc);
             var deadline = DateTime.UtcNow.AddSeconds(6);
@@ -174,6 +178,7 @@ namespace PulseWatch.Core
         /// <summary>Gives control back: restarts services and launches the vendor app again.</summary>
         public static string Restore(ConflictApp app)
         {
+            lock (ManuallyRestored) ManuallyRestored.Add(app.Key);
             foreach (var svc in app.OptionalServices.Reverse().Concat(app.Services.Reverse())) RunSc("start", svc);
             string exe = app.ExePath ?? app.DefaultExe;
             if (File.Exists(exe))

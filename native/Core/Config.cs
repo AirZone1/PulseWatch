@@ -180,6 +180,17 @@ namespace PulseWatch.Core
         public int? GpuSlot { get; set; }
     }
 
+    /// <summary>Optional LAN web dashboard / remote control for phones, tablets and secondary screens.</summary>
+    public class WebRemoteConfig
+    {
+        public bool Enabled { get; set; }
+        public int Port { get; set; } = 5180;
+        /// <summary>Optional access PIN; empty = open to devices on the local network.</summary>
+        public string Pin { get; set; } = "";
+        /// <summary>Allow switching cooling/OC profiles and toggling the OSD from the web page.</summary>
+        public bool AllowControl { get; set; } = true;
+    }
+
     public class AppConfig
     {
         /// <summary>"he" or "en".</summary>
@@ -217,9 +228,12 @@ namespace PulseWatch.Core
 
         /// <summary>Digital vibrance per display device name, re-applied at startup.</summary>
         public Dictionary<string, int> Vibrance { get; set; } = new();
+        /// <summary>Saved physical monitor brightness (0–100) per monitor key, re-applied at startup/resume.</summary>
+        public Dictionary<string, int> Brightness { get; set; } = new();
 
         public GpuConfig Gpu { get; set; } = new();
         public LightingConfig Lighting { get; set; } = new();
+        public WebRemoteConfig WebRemote { get; set; } = new();
 
         [JsonIgnore]
         public CoolingProfile ActiveProfile => Profiles.FirstOrDefault(p => p.Id == ActiveProfileId) ?? Profiles.First();
@@ -277,6 +291,58 @@ namespace PulseWatch.Core
             Defaults.EnsureBase(cfg);
             L.Set(cfg.Language);
             return cfg;
+        }
+
+        /// <summary>Loads and migrates an exported config file without touching the live language or active file.</summary>
+        public static AppConfig LoadFile(string path)
+        {
+            var cfg = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(path), Opts)
+                      ?? throw new InvalidDataException("Empty configuration file");
+            if (cfg.SchemaVersion < 2)
+            {
+                foreach (var t in cfg.Gpu.Slots.Append(cfg.Gpu.Applied))
+                    if (t != null) t.MemOffsetMhz /= 2;
+                cfg.SchemaVersion = 2;
+            }
+            Defaults.EnsureBase(cfg);
+            return cfg;
+        }
+
+        /// <summary>Copies imported settings into the live <see cref="AppConfig"/> instance held by both UI and hub.</summary>
+        public static void ApplyImported(AppConfig target, AppConfig src)
+        {
+            lock (target)
+            {
+                target.SchemaVersion = Math.Max(target.SchemaVersion, src.SchemaVersion);
+                target.PollMs = Math.Clamp(src.PollMs, 250, 5000);
+                target.MinimizeToTray = src.MinimizeToTray;
+                target.StartMinimized = src.StartMinimized;
+                target.CloseConflictsOnLaunch = src.CloseConflictsOnLaunch;
+                target.SafetyCpuC = src.SafetyCpuC;
+                target.SafetyGpuC = src.SafetyGpuC;
+                target.LianLiExitFanPct = Math.Clamp(src.LianLiExitFanPct, 30, 100);
+                target.HddPollSeconds = Math.Clamp(src.HddPollSeconds, 30, 3600);
+                target.HddKeepAsleep = src.HddKeepAsleep;
+                target.NvmePollSeconds = Math.Clamp(src.NvmePollSeconds, 1, 120);
+                target.Alerts = src.Alerts ?? new AlertConfig();
+                target.Osd = src.Osd ?? new OsdConfig();
+                target.HotkeysEnabled = src.HotkeysEnabled;
+                target.GameRulesEnabled = src.GameRulesEnabled;
+                target.GameRules = src.GameRules ?? new List<GameRule>();
+                target.Profiles = src.Profiles ?? new List<CoolingProfile>();
+                target.Curves = src.Curves ?? new List<FanCurve>();
+                target.ActiveProfileId = src.ActiveProfileId;
+                target.ChannelLabels = src.ChannelLabels ?? new Dictionary<string, string>();
+                target.HiddenChannels = src.HiddenChannels ?? new List<string>();
+                target.SensorLabels = src.SensorLabels ?? new Dictionary<string, string>();
+                target.GraphSensors = src.GraphSensors ?? new List<string>();
+                target.Vibrance = src.Vibrance ?? new Dictionary<string, int>();
+                target.Brightness = src.Brightness ?? new Dictionary<string, int>();
+                target.Gpu = src.Gpu ?? new GpuConfig();
+                target.Lighting = src.Lighting ?? new LightingConfig();
+                target.WebRemote = src.WebRemote ?? new WebRemoteConfig();
+                Defaults.EnsureBase(target);
+            }
         }
 
         public static void Save(AppConfig cfg)

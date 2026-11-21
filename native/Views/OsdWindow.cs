@@ -63,6 +63,8 @@ namespace PulseWatch.Views
             new("aio.fan", "sys", "מאווררי רדיאטור", "Radiator fans", "@aio.fan", "0", " rpm", "Rad"),
             new("psu.power", "sys", "ספק כוח · הספק", "PSU power", "@psu.power", "0", " W", "PSU"),
             new("psu.temp", "sys", "ספק כוח · טמפ'", "PSU temp", "@psu.temp", "0", "°", "PSU", 60, 70),
+            new("bat.level", "sys", "סוללה / אל-פסק", "Battery / UPS", "@bat.level", "0", "%", "BAT"),
+            new("bat.power", "sys", "סוללה · הספק", "Battery power", "@bat.power", "0.0", " W", "BAT"),
             new("ram.load", "sys", "עומס RAM", "RAM load", "@ram.load", "0", "%", "RAM"),
             new("ram.used", "sys", "RAM בשימוש", "RAM used", "@ram.used", "0.0", " GB", "RAM"),
         };
@@ -132,14 +134,6 @@ namespace PulseWatch.Views
                 }
                 first = false;
                 lines.Add(new Run(t + " ") { Foreground = color, FontWeight = FontWeights.SemiBold });
-            }
-            void Val(string sensor, string fmt, string unit, double warm = double.NaN, double hot = double.NaN, string sep = "   ")
-            {
-                double v = hub.Value(sensor);
-                if (double.IsNaN(v)) return;
-                var b = !double.IsNaN(hot) && v >= hot ? Hot : !double.IsNaN(warm) && v >= warm ? Warm : Normal;
-                lines.Add(new Run(v.ToString(fmt) + unit) { Foreground = b });
-                lines.Add(new Run(sep));
             }
             void Lbl(string t) => lines.Add(new Run(t + " ") { Foreground = Label });
 

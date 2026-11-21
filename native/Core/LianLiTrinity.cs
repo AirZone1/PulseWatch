@@ -27,7 +27,8 @@ namespace PulseWatch.Core
             (16, L.T("קפיצה", "Bounce")), (12, L.T("קול", "Voice"))
         };
 
-        private readonly HidStream _stream;
+        private HidStream _stream;
+        private readonly int _pid;
         public string Model { get; }
         public string Firmware { get; private set; } = "";
         public int PumpMinPct { get; }
@@ -41,10 +42,39 @@ namespace PulseWatch.Core
         private LianLiTrinity(HidStream stream, int pid)
         {
             _stream = stream;
+            _pid = pid;
             Model = pid == 0x7371 ? "Galahad II Trinity Performance" : "Galahad II Trinity";
             PumpMinPct = 30;
             _stream.ReadTimeout = 250;
             _stream.WriteTimeout = 500;
+        }
+
+        /// <summary>Reopens the USB HID stream after Windows sleep/resume or a USB hub reset.</summary>
+        public bool Reconnect()
+        {
+            try { _stream.Dispose(); } catch { }
+            try
+            {
+                var dev = DeviceList.Local.GetHidDevices(0x0416)
+                    .Where(d => d.ProductID == _pid || d.ProductID == 0x7373 || d.ProductID == 0x7371)
+                    .FirstOrDefault(d => d.GetMaxOutputReportLength() == 64);
+                if (dev == null) return false;
+                var cfg = new OpenConfiguration();
+                cfg.SetOption(OpenOption.Exclusive, false);
+                cfg.SetOption(OpenOption.Interruptible, true);
+                if (!dev.TryOpen(cfg, out HidStream stream)) return false;
+                stream.ReadTimeout = 250;
+                stream.WriteTimeout = 500;
+                _stream = stream;
+                bool ok = Poll();
+                Log.Info($"Lian Li {Model} reconnected, fan {FanRpm} rpm, pump {PumpRpm} rpm");
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("Lian Li reconnect failed: " + ex.Message);
+                return false;
+            }
         }
 
         public static LianLiTrinity? TryOpen()

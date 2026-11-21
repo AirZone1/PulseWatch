@@ -43,6 +43,7 @@ namespace PulseWatch.Core
 
         [DllImport(D, EntryPoint = "nvmlInit_v2")] public static extern int Init();
         [DllImport(D, EntryPoint = "nvmlShutdown")] public static extern int Shutdown();
+        [DllImport(D, EntryPoint = "nvmlDeviceGetCount_v2")] public static extern int GetCount(out uint count);
         [DllImport(D, EntryPoint = "nvmlDeviceGetHandleByIndex_v2")] public static extern int GetHandle(uint index, out IntPtr dev);
         [DllImport(D, EntryPoint = "nvmlDeviceGetName")] public static extern int GetName(IntPtr dev, StringBuilder name, uint len);
         [DllImport(D, EntryPoint = "nvmlSystemGetDriverVersion")] public static extern int GetDriverVersion(StringBuilder ver, uint len);
@@ -115,8 +116,10 @@ namespace PulseWatch.Core
     public sealed class NvidiaGpu : IDisposable
     {
         private readonly IntPtr _dev;
+        private readonly bool _ownsInit;
         private readonly PhysicalGPUHandle? _nv;
         public NvApiPrivate? Private { get; }
+        public uint Index { get; }
         public string Name { get; } = "NVIDIA GPU";
         public string Driver { get; } = "";
         public GpuLimits Limits { get; } = new();
@@ -124,9 +127,11 @@ namespace PulseWatch.Core
         private GpuLive _last = new();
         private int _readCount;
 
-        private NvidiaGpu(IntPtr dev)
+        private NvidiaGpu(IntPtr dev, uint index = 0, bool ownsInit = true)
         {
             _dev = dev;
+            Index = index;
+            _ownsInit = ownsInit;
             var sb = new StringBuilder(96);
             if (NvmlApi.GetName(dev, sb, 96) == 0) Name = sb.ToString();
             sb.Clear();
@@ -152,9 +157,9 @@ namespace PulseWatch.Core
             {
                 NvAPIWrapper.NVIDIA.Initialize();
                 var gpus = PhysicalGPU.GetPhysicalGPUs();
-                if (gpus.Length > 0)
+                if (gpus.Length > index)
                 {
-                    _nv = gpus[0].Handle;
+                    _nv = gpus[index].Handle;
                     Private = new NvApiPrivate(_nv.Value.MemoryAddress);
                     var ps = GPUApi.GetPerformanceStates20(_nv.Value);
                     foreach (var c in ps.Clocks[PerformanceStateId.P0_3DPerformance])
@@ -173,13 +178,30 @@ namespace PulseWatch.Core
             {
                 if (NvmlApi.Init() != 0) return null;
                 if (NvmlApi.GetHandle(0, out var dev) != 0 || dev == IntPtr.Zero) return null;
-                return new NvidiaGpu(dev);
+                return new NvidiaGpu(dev, 0, true);
             }
             catch (Exception ex)
             {
                 Log.Warn("NVML unavailable: " + ex.Message);
                 return null;
             }
+        }
+
+        /// <summary>Opens any secondary NVIDIA cards (indices 1+) when a PC has multiple GPUs.</summary>
+        public static System.Collections.Generic.List<NvidiaGpu> OpenExtras()
+        {
+            var list = new System.Collections.Generic.List<NvidiaGpu>();
+            try
+            {
+                if (NvmlApi.GetCount(out uint count) != 0 || count <= 1) return list;
+                for (uint i = 1; i < count && i < 8; i++)
+                {
+                    if (NvmlApi.GetHandle(i, out var dev) == 0 && dev != IntPtr.Zero)
+                        list.Add(new NvidiaGpu(dev, i, false));
+                }
+            }
+            catch (Exception ex) { Log.Warn("NVML extra GPUs: " + ex.Message); }
+            return list;
         }
 
         /// <summary>
@@ -318,7 +340,7 @@ namespace PulseWatch.Core
         {
             try { if (FanManual) SetFansAuto(); } catch { }
             try { Private?.Dispose(); } catch { }
-            try { NvmlApi.Shutdown(); } catch { }
+            if (_ownsInit) { try { NvmlApi.Shutdown(); } catch { } }
         }
     }
 }
